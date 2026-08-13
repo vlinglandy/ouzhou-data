@@ -89,6 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state", default="结果/patchright_state.sqlite")
     parser.add_argument("--manifest", default="结果/patchright_manifest.jsonl")
     parser.add_argument("--profile-dir", default="结果/patchright-profile")
+    parser.add_argument("--debug-dir", default="结果/debug")
     parser.add_argument("--resume", action="store_true", default=True)
     parser.add_argument("--start-row", type=int, default=1)
     parser.add_argument("--max-records", type=int, default=0)
@@ -399,10 +400,63 @@ def build_all_pages_pdf_url(document_href: str) -> str:
     return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", pdf_query, ""))
 
 
+def write_pdf_debug_artifact(
+    debug_dir: Path,
+    ep_register_id: str,
+    document: DocumentCandidate,
+    stage: str,
+    url: str,
+    status: str = "",
+    headers: Optional[dict] = None,
+    body: bytes = b"",
+) -> Path:
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base = "_".join(
+        part
+        for part in (
+            stamp,
+            sanitize_part(ep_register_id, 24),
+            sanitize_part(document.document_id or "document", 32),
+            sanitize_part(stage, 24),
+        )
+        if part
+    )
+    meta_path = debug_dir / f"{base}.meta.txt"
+    content_type = ""
+    if headers:
+        content_type = headers.get("content-type") or headers.get("Content-Type") or ""
+    preview = body[:500].decode("utf-8", errors="replace") if body else ""
+    meta_path.write_text(
+        "\n".join(
+            [
+                f"ep_register_id: {ep_register_id}",
+                f"stage: {stage}",
+                f"title: {document.title}",
+                f"document_id: {document.document_id}",
+                f"url: {url}",
+                f"status: {status}",
+                f"content_type: {content_type}",
+                f"body_bytes: {len(body)}",
+                "",
+                "body_preview:",
+                preview,
+            ]
+        ),
+        encoding="utf-8",
+    )
+    if body:
+        suffix = ".html" if b"<html" in body[:2000].lower() else ".bin"
+        (debug_dir / f"{base}{suffix}").write_bytes(body[:120000])
+    return meta_path
+
+
 def download_patchright_document(
     page,
     document: DocumentCandidate,
     out_dir: Path,
+    ep_register_id: str = "",
+    debug_dir: Optional[Path] = None,
 ) -> Path:
     all_pages_url = build_all_pages_pdf_url(document.href) if document.href else ""
     if all_pages_url:
@@ -420,8 +474,32 @@ def download_patchright_document(
             raise RegisterBlockedError(
                 "Protection page returned while requesting the selected document."
             )
+        if debug_dir is not None:
+            write_pdf_debug_artifact(
+                debug_dir=debug_dir,
+                ep_register_id=ep_register_id,
+                document=document,
+                stage="all_pages_request",
+                url=all_pages_url,
+                status=str(getattr(response, "status", "")),
+                headers=getattr(response, "headers", {}) if response else {},
+                body=body,
+            )
 
-    return download_selected_document(page, document, out_dir)
+    try:
+        return download_selected_document(page, document, out_dir)
+    except FileSafetyError:
+        if debug_dir is not None:
+            content = page.content().encode("utf-8", errors="replace")
+            write_pdf_debug_artifact(
+                debug_dir=debug_dir,
+                ep_register_id=ep_register_id,
+                document=document,
+                stage="browser_fallback",
+                url=getattr(page, "url", "") or document.href,
+                body=content,
+            )
+        raise
 
 
 def _log(message: str) -> None:
@@ -533,6 +611,7 @@ def run_patchright_download(args: argparse.Namespace) -> int:
     state = StateStore(Path(args.state))
     out_dir = Path(args.out)
     manifest_path = Path(args.manifest)
+    debug_dir = Path(getattr(args, "debug_dir", "结果/debug"))
     planner = GuardedRequestPlanner(
         AntiRiskConfig(
             max_requests_per_minute=args.max_requests_per_minute,
@@ -634,6 +713,8 @@ def run_patchright_download(args: argparse.Namespace) -> int:
                                 page,
                                 document,
                                 out_dir,
+                                ep_register_id=task.ep_register_id,
+                                debug_dir=debug_dir,
                             )
                             final_path = patchright_pdf_filename(
                                 out_dir=out_dir,

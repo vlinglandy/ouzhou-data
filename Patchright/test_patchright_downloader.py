@@ -21,6 +21,7 @@ from patchright_downloader import (
     ensure_csv_status_columns,
     build_all_pages_pdf_url,
     download_patchright_document,
+    write_pdf_debug_artifact,
     _import_patchright_sync,
     launch_patchright_context,
     patchright_pdf_filename,
@@ -50,6 +51,7 @@ class PatchrightParserTests(unittest.TestCase):
         self.assertEqual(args.state, "结果/patchright_state.sqlite")
         self.assertEqual(args.manifest, "结果/patchright_manifest.jsonl")
         self.assertEqual(args.profile_dir, "结果/patchright-profile")
+        self.assertEqual(args.debug_dir, "结果/debug")
         self.assertEqual(args.max_requests_per_minute, 6)
         self.assertEqual(args.max_records, 0)
         self.assertEqual(args.start_row, 1)
@@ -430,6 +432,57 @@ class PatchrightPdfDownloadTests(unittest.TestCase):
             "https://register.epo.org/application?documentId=EX951IP10604DSU&appnumber=EP10845057&showPdfPage=all&proc=",
             timeout=60000,
         )
+
+    def test_non_pdf_response_writes_debug_artifact_before_fallback_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            response = MagicMock()
+            response.ok = True
+            response.status = 200
+            response.body.return_value = b"<html><title>Not PDF</title></html>"
+            response.headers = {"content-type": "text/html"}
+            page = MagicMock()
+            page.context.request.get.return_value = response
+            page.goto.return_value = response
+            page.content.return_value = "<html><title>Fallback</title></html>"
+            doc = DocumentCandidate(
+                "Decision to grant a European patent",
+                "24.11.2015",
+                "doc1",
+                "https://register.epo.org/application?documentId=DOC1&number=EP10000000&lng=en&npl=false",
+            )
+
+            with self.assertRaises(Exception):
+                download_patchright_document(
+                    page,
+                    doc,
+                    tmp / "pdfs",
+                    ep_register_id="EP10000000",
+                    debug_dir=tmp / "debug",
+            )
+
+            debug_files = sorted((tmp / "debug").glob("*.meta.txt"))
+            self.assertTrue(debug_files)
+            self.assertIn("EP10000000", debug_files[0].read_text(encoding="utf-8"))
+
+    def test_write_pdf_debug_artifact_records_response_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_pdf_debug_artifact(
+                Path(tmp),
+                "EP10000000",
+                DocumentCandidate("Decision", "", "doc1"),
+                "all_pages_request",
+                "https://register.epo.org/application?documentId=DOC1",
+                status="403",
+                headers={"content-type": "text/html"},
+                body=b"<html>challenge</html>",
+            )
+
+            meta = path.read_text(encoding="utf-8")
+
+        self.assertIn("status: 403", meta)
+        self.assertIn("content_type: text/html", meta)
+        self.assertIn("body_preview:", meta)
 
 
 class PatchrightDownloadLoopTests(unittest.TestCase):
