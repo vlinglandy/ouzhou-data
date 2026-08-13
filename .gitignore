@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# macOS / editor noise
+.DS_Store
+.idea/
+.vscode/
+
+# Download outputs and archives
+PDF/
+GrantPDF/
+*.zip
+
+# Runtime state, browser profiles, and generated logs
+结果/
+*.sqlite
+*.sqlite-*
+*.jsonl
+*.restart_skip
+*.log
+
+# Local secrets
+账密.md
+
+# Temporary exports
+manual_download_queue.csv
+manual_download_queue.html
