@@ -1,4 +1,5 @@
 import argparse
+import base64
 import csv
 import io
 import sqlite3
@@ -40,7 +41,7 @@ from patchright_downloader import (
     select_patchright_documents,
     run_patchright_download,
 )
-from scripts.epo_decision_downloader import DocumentCandidate
+from scripts.epo_decision_downloader import DocumentCandidate, FileSafetyError
 
 
 class PatchrightParserTests(unittest.TestCase):
@@ -470,6 +471,40 @@ class PatchrightPdfDownloadTests(unittest.TestCase):
 
         self.assertTrue(path.name.endswith(".pdf"))
         self.assertEqual(page.context.request.get.call_count, 2)
+
+    def test_download_patchright_document_fetches_pdf_from_browser_after_403(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            forbidden = MagicMock()
+            forbidden.ok = False
+            forbidden.status = 403
+            forbidden.body.return_value = b""
+            forbidden.headers = {"content-type": "text/plain"}
+            page = MagicMock()
+            page.context.request.get.return_value = forbidden
+            page.goto.return_value = MagicMock(ok=True, body=MagicMock(return_value=b""))
+            page.content.return_value = "<html><title>Register Plus PDF viewer</title></html>"
+            page.evaluate.return_value = {
+                "ok": True,
+                "status": 200,
+                "contentType": "application/pdf",
+                "bodyBase64": base64.b64encode(b"%PDF-1.4\nbody").decode("ascii"),
+            }
+            doc = DocumentCandidate(
+                "Decision to grant a European patent",
+                "24.11.2015",
+                "doc1",
+                "https://register.epo.org/application?documentId=E069PXOQ3697DSU&number=EP15710912&lng=en&npl=false",
+            )
+
+            with patch(
+                "patchright_downloader.download_selected_document",
+                side_effect=FileSafetyError("no PDF"),
+            ):
+                path = download_patchright_document(page, doc, Path(tmp))
+
+            self.assertTrue(path.name.endswith(".pdf"))
+            self.assertTrue(path.read_bytes().startswith(b"%PDF-"))
+            page.evaluate.assert_called()
 
     def test_non_pdf_response_writes_debug_artifact_before_fallback_error(self):
         with tempfile.TemporaryDirectory() as tmp:

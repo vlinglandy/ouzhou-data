@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 import csv
 import contextlib
 import os
@@ -455,6 +456,56 @@ def write_pdf_debug_artifact(
     return meta_path
 
 
+def write_temp_pdf(out_dir: Path, document: DocumentCandidate, body: bytes) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    temp_path = out_dir / (
+        f".tmp_{int(time.time())}_{sanitize_part(document.document_id or document.title, 40)}.pdf"
+    )
+    temp_path.write_bytes(body)
+    return temp_path
+
+
+def fetch_pdf_from_browser_page(
+    page,
+    pdf_url: str,
+) -> dict:
+    return page.evaluate(
+        """async (url) => {
+            try {
+                const response = await fetch(url, {
+                    credentials: "include",
+                    cache: "no-store",
+                });
+                const buffer = await response.arrayBuffer();
+                const bytes = new Uint8Array(buffer);
+                let binary = "";
+                const chunkSize = 0x8000;
+                for (let i = 0; i < bytes.length; i += chunkSize) {
+                    binary += String.fromCharCode.apply(
+                        null,
+                        bytes.subarray(i, i + chunkSize)
+                    );
+                }
+                return {
+                    ok: response.ok,
+                    status: response.status,
+                    contentType: response.headers.get("content-type") || "",
+                    bodyBase64: btoa(binary),
+                };
+            } catch (error) {
+                return {
+                    ok: false,
+                    status: "",
+                    contentType: "",
+                    bodyBase64: "",
+                    error: String(error),
+                };
+            }
+        }""",
+        pdf_url,
+    )
+
+
 def download_patchright_document(
     page,
     document: DocumentCandidate,
@@ -474,12 +525,7 @@ def download_patchright_document(
         response = page.context.request.get(pdf_url, timeout=60000)
         body = response.body() if response and response.ok else b""
         if body.startswith(b"%PDF-"):
-            out_dir.mkdir(parents=True, exist_ok=True)
-            temp_path = out_dir / (
-                f".tmp_{int(time.time())}_{sanitize_part(document.document_id or document.title, 40)}.pdf"
-            )
-            temp_path.write_bytes(body)
-            return temp_path
+            return write_temp_pdf(out_dir, document, body)
         text = body[:12000].decode("utf-8", errors="ignore")
         if detect_blocked_page(text):
             raise RegisterBlockedError(
@@ -500,6 +546,32 @@ def download_patchright_document(
     try:
         return download_selected_document(page, document, out_dir)
     except FileSafetyError:
+        for pdf_url in pdf_urls:
+            result = fetch_pdf_from_browser_page(page, pdf_url)
+            body = (
+                base64.b64decode(result.get("bodyBase64") or "")
+                if result.get("bodyBase64")
+                else b""
+            )
+            if body.startswith(b"%PDF-"):
+                return write_temp_pdf(out_dir, document, body)
+            if debug_dir is not None:
+                debug_body = body
+                if result.get("error") and not debug_body:
+                    debug_body = result["error"].encode("utf-8", errors="replace")
+                write_pdf_debug_artifact(
+                    debug_dir=debug_dir,
+                    ep_register_id=ep_register_id,
+                    document=document,
+                    stage=(
+                        "browser_fetch_"
+                        f"{parse_qs(urlparse(pdf_url).query).get('showPdfPage', [''])[0]}"
+                    ),
+                    url=pdf_url,
+                    status=str(result.get("status") or ""),
+                    headers={"content-type": result.get("contentType") or ""},
+                    body=debug_body,
+                )
         if debug_dir is not None:
             content = page.content().encode("utf-8", errors="replace")
             write_pdf_debug_artifact(
