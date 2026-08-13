@@ -383,6 +383,10 @@ def patchright_pdf_filename(
 
 
 def build_all_pages_pdf_url(document_href: str) -> str:
+    return build_pdf_page_url(document_href, "all")
+
+
+def build_pdf_page_url(document_href: str, page: str) -> str:
     parsed = urlparse(document_href)
     query = parse_qs(parsed.query)
     document_id = (query.get("documentId") or query.get("documentid") or [""])[0]
@@ -393,7 +397,7 @@ def build_all_pages_pdf_url(document_href: str) -> str:
         {
             "documentId": document_id,
             "appnumber": app_number,
-            "showPdfPage": "all",
+            "showPdfPage": page,
             "proc": "",
         }
     )
@@ -458,9 +462,16 @@ def download_patchright_document(
     ep_register_id: str = "",
     debug_dir: Optional[Path] = None,
 ) -> Path:
-    all_pages_url = build_all_pages_pdf_url(document.href) if document.href else ""
-    if all_pages_url:
-        response = page.context.request.get(all_pages_url, timeout=60000)
+    pdf_urls = []
+    if document.href:
+        pdf_urls = [
+            build_pdf_page_url(document.href, page_number)
+            for page_number in ("all", "1")
+        ]
+        pdf_urls = [url for url in pdf_urls if url]
+
+    for pdf_url in pdf_urls:
+        response = page.context.request.get(pdf_url, timeout=60000)
         body = response.body() if response and response.ok else b""
         if body.startswith(b"%PDF-"):
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -479,8 +490,8 @@ def download_patchright_document(
                 debug_dir=debug_dir,
                 ep_register_id=ep_register_id,
                 document=document,
-                stage="all_pages_request",
-                url=all_pages_url,
+                stage=f"pdf_request_{parse_qs(urlparse(pdf_url).query).get('showPdfPage', [''])[0]}",
+                url=pdf_url,
                 status=str(getattr(response, "status", "")),
                 headers=getattr(response, "headers", {}) if response else {},
                 body=body,

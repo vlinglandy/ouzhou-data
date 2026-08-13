@@ -20,6 +20,7 @@ from patchright_downloader import (
     ensure_download_status_column,
     ensure_csv_status_columns,
     build_all_pages_pdf_url,
+    build_pdf_page_url,
     download_patchright_document,
     write_pdf_debug_artifact,
     _import_patchright_sync,
@@ -410,6 +411,17 @@ class PatchrightPdfDownloadTests(unittest.TestCase):
             "https://register.epo.org/application?documentId=EX951IP10604DSU&appnumber=EP10845057&showPdfPage=all&proc=",
         )
 
+    def test_builds_single_page_pdf_url_from_document_href(self):
+        url = build_pdf_page_url(
+            "https://register.epo.org/application?documentId=E069PXOQ3697DSU&number=EP15710912&lng=en&npl=false",
+            "1",
+        )
+
+        self.assertEqual(
+            url,
+            "https://register.epo.org/application?documentId=E069PXOQ3697DSU&appnumber=EP15710912&showPdfPage=1&proc=",
+        )
+
     def test_download_patchright_document_writes_pdf_from_context_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             response = MagicMock()
@@ -432,6 +444,32 @@ class PatchrightPdfDownloadTests(unittest.TestCase):
             "https://register.epo.org/application?documentId=EX951IP10604DSU&appnumber=EP10845057&showPdfPage=all&proc=",
             timeout=60000,
         )
+
+    def test_download_patchright_document_falls_back_to_first_pdf_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            viewer_response = MagicMock()
+            viewer_response.ok = True
+            viewer_response.status = 200
+            viewer_response.body.return_value = b"<html><title>Register Plus PDF viewer</title></html>"
+            viewer_response.headers = {"content-type": "text/html"}
+            pdf_response = MagicMock()
+            pdf_response.ok = True
+            pdf_response.status = 200
+            pdf_response.body.return_value = b"%PDF-1.4\nbody"
+            pdf_response.headers = {"content-type": "application/pdf"}
+            page = MagicMock()
+            page.context.request.get.side_effect = [viewer_response, pdf_response]
+            doc = DocumentCandidate(
+                "Decision to grant a European patent",
+                "24.11.2015",
+                "doc1",
+                "https://register.epo.org/application?documentId=E069PXOQ3697DSU&number=EP15710912&lng=en&npl=false",
+            )
+
+            path = download_patchright_document(page, doc, Path(tmp))
+
+        self.assertTrue(path.name.endswith(".pdf"))
+        self.assertEqual(page.context.request.get.call_count, 2)
 
     def test_non_pdf_response_writes_debug_artifact_before_fallback_error(self):
         with tempfile.TemporaryDirectory() as tmp:
